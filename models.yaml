@@ -1,0 +1,53 @@
+{
+  "hy-mt3-1.8b-q8_0": {
+    "repo": "tencent/Hy-MT3-1.8B-GGUF",
+    "revision": "02969629feae5b30a9c084179517a5de188f8862",
+    "file": "Hy-MT3-1.8B-Q8_0.gguf",
+    "sha256": "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
+    "quant": "Q8_0",
+    "template": "hy-mt3-1.8b"
+  },
+  "hy-mt3-7b-q4_k_m": {
+    "repo": "tencent/Hy-MT3-7B-GGUF",
+    "revision": "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+    "file": "Hy-MT3-7B-Q4_K_M.gguf",
+    "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+    "quant": "Q4_K_M",
+    "template": "hy-mt3-7b"
+  },
+  "gemma-4-e2b-q4_0": {
+    "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+    "quant": "Q4_0",
+    "template": "gemma-4",
+    "optional": true
+  },
+  "gemma-4-e4b-q4_0": {
+    "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+    "quant": "Q4_0",
+    "template": "gemma-4",
+    "optional": true
+  },
+  "qwen3.5-4b-q4_k_m": {
+    "repo": "ggml-org/Qwen3.5-4B-GGUF",
+    "quant": "Q4_K_M",
+    "template": "qwen3.5"
+  },
+  "qwen3.5-9b-q4_k_m": {
+    "repo": "ggml-org/Qwen3.5-9B-GGUF",
+    "quant": "Q4_K_M",
+    "template": "qwen3.5"
+  },
+  "translategemma-4b-q4_k_m": {
+    "repo": "mradermacher/TranslateGemma-4B-GGUF",
+    "revision": "b54d0dd51f81c3de46223de05cd865a70ec819a5",
+    "file": "TranslateGemma-4B.Q4_K_M.gguf",
+    "sha256": "4fb84c9a32888397be127f5e00cbc3041a63b6461cf7b38c3bce772cc27a9ed9",
+    "quant": "Q4_K_M",
+    "template": "translategemma"
+  },
+  "seed-x-ppo-7b-q4_k_m": {
+    "repo": "mradermacher/Seed-X-PPO-7B-GGUF",
+    "quant": "Q4_K_M",
+    "template": "seed-x-ppo"
+  }
+}

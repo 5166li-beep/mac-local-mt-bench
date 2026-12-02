@@ -1,0 +1,8 @@
+{
+  "model_cards": ["https://huggingface.co/google/translategemma-4b-it"],
+  "notes": "Text-only rendering of the official structured es-to-en user turn. The GGUF tokenizer supplies BOS. Use greedy decoding as in the card example.",
+  "mode": "raw",
+  "prompt": "<start_of_turn>user\nYou are a professional Spanish (es) to English (en) translator. Your goal is to accurately convey the meaning and nuances of the original Spanish text while adhering to English grammar, vocabulary, and cultural sensitivities.\nProduce only the English translation, without any additional explanations or commentary. Please translate the following Spanish text into English:\n\n\n{text}<end_of_turn>\n<start_of_turn>model\n",
+  "context": 2048,
+  "decoding": {"temperature": 0.0, "n_predict": 200}
+}

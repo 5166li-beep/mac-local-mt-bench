@@ -1,0 +1,9 @@
+{
+  "model_cards": ["https://huggingface.co/Qwen/Qwen3.5-4B", "https://huggingface.co/Qwen/Qwen3.5-9B"],
+  "notes": "Use the GGUF chat template with enable_thinking=false and the publisher's non-thinking general-task sampling settings. The translation instruction, context, and output cap are benchmark choices.",
+  "mode": "chat",
+  "prompt": "Translate the following Spanish sentence into English. Output only the translation.\n\n{text}",
+  "chat_template_kwargs": {"enable_thinking": false},
+  "context": 1024,
+  "decoding": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0, "n_predict": 512}
+}

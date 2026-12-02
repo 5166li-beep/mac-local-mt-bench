@@ -1,0 +1,8 @@
+{
+  "model_cards": ["https://huggingface.co/ByteDance-Seed/Seed-X-PPO-7B"],
+  "notes": "Use the card's single-sentence prompt with its target-language suffix and greedy decoding option. The recommended four-beam profile requires a different inference runtime.",
+  "mode": "raw",
+  "prompt": "Translate the following Spanish sentence into English:\n{text} <en>",
+  "context": 1024,
+  "decoding": {"temperature": 0.0, "n_predict": 512}
+}

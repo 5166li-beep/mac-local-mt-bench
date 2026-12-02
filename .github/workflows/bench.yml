@@ -1,0 +1,93 @@
+name: macOS translation benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Comma-separated model IDs from models.yaml, or all
+        required: true
+        default: hy-mt3-1.8b-q8_0
+        type: string
+      include_macos_26:
+        description: Also request macos-26 arm64 jobs
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve model and runner matrix
+        id: matrix
+        env:
+          REQUESTED_MODELS: ${{ inputs.models }}
+          INCLUDE_MACOS_26: ${{ inputs.include_macos_26 }}
+        shell: bash
+        run: |
+          args=(--models="$REQUESTED_MODELS")
+          if [[ "$INCLUDE_MACOS_26" == true ]]; then
+            args+=(--macos-26)
+          fi
+          matrix=$(python3 scripts/bench.py matrix "${args[@]}")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    name: ${{ matrix.runner }} / ${{ matrix.model }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Inspect hardware and Metal
+        id: hardware
+        shell: bash
+        run: |
+          system_profiler SPHardwareDataType | sed -E '/Serial Number|Hardware UUID|Provisioning UDID/d'
+          if metal=$(swift - <<'SWIFT'
+          import Metal
+          print(MTLCreateSystemDefaultDevice() == nil ? "unavailable" : "available")
+          SWIFT
+          ); then
+            case "$metal" in
+              available|unavailable) ;;
+              *) metal=probe_failed ;;
+            esac
+          else
+            metal=probe_failed
+          fi
+          printf 'Metal device probe: %s\n' "$metal"
+          printf 'metal=%s\n' "$metal" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        id: source
+        with:
+          persist-credentials: false
+      - name: Install llama.cpp
+        run: brew install llama.cpp
+      - name: Benchmark one GGUF
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        env:
+          BENCH_MODEL: ${{ matrix.model }}
+          BENCH_RUNNER: ${{ matrix.runner }}
+          BENCH_METAL: ${{ steps.hardware.outputs.metal || 'probe_failed' }}
+        run: python3 scripts/bench.py run --model "$BENCH_MODEL" --runner "$BENCH_RUNNER" --metal "$BENCH_METAL"
+      - name: Upload JSON result
+        if: ${{ always() && steps.source.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.runner }}-${{ matrix.model }}
+          path: results/${{ matrix.runner }}/${{ matrix.model }}.json
+          if-no-files-found: error
+      - name: Add job summary
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        run: python3 scripts/summarize.py results >> "$GITHUB_STEP_SUMMARY"
