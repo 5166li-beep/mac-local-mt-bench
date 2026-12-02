@@ -44,9 +44,10 @@ jobs:
     name: ${{ matrix.runner }} / ${{ matrix.model }}
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -54,10 +55,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Benchmark one GGUF
+        timeout-minutes: 60
         env:
           BENCH_MODEL: ${{ matrix.model }}
           BENCH_RUNNER: ${{ matrix.runner }}
-        run: python3 scripts/bench.py run --model "$BENCH_MODEL" --runner "$BENCH_RUNNER" --install-llama-cpp
+        run: exec python3 scripts/bench.py run --model "$BENCH_MODEL" --runner "$BENCH_RUNNER" --install-llama-cpp
       - name: Upload JSON result
         if: ${{ always() && steps.source.outcome == 'success' }}
         uses: actions/upload-artifact@v4

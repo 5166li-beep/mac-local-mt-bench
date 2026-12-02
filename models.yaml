@@ -1,6 +1,7 @@
 {
   "hy-mt3-1.8b-q8_0": {
     "repo": "tencent/Hy-MT3-1.8B-GGUF",
+    "modelscope_repo": "Tencent-Hunyuan/Hy-MT3-1.8B-GGUF",
     "revision": "02969629feae5b30a9c084179517a5de188f8862",
     "file": "Hy-MT3-1.8B-Q8_0.gguf",
     "sha256": "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
@@ -9,6 +10,7 @@
   },
   "hy-mt3-7b-q4_k_m": {
     "repo": "tencent/Hy-MT3-7B-GGUF",
+    "modelscope_repo": "Tencent-Hunyuan/Hy-MT3-7B-GGUF",
     "revision": "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
     "file": "Hy-MT3-7B-Q4_K_M.gguf",
     "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
@@ -17,12 +19,14 @@
   },
   "gemma-4-e2b-q4_0": {
     "repo": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+    "fixed_quant_stems": ["gemma-4-e2b-it", "gemma-4-e2b-it-qat"],
     "quant": "Q4_0",
     "template": "gemma-4",
     "optional": true
   },
   "gemma-4-e4b-q4_0": {
     "repo": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+    "fixed_quant_stems": ["gemma-4-e4b-it", "gemma-4-e4b-it-qat"],
     "quant": "Q4_0",
     "template": "gemma-4",
     "optional": true
@@ -34,6 +38,7 @@
   },
   "qwen3.5-9b-q4_k_m": {
     "repo": "ggml-org/Qwen3.5-9B-GGUF",
+    "head_file": "Qwen3.5-9B-Q4_K_M.gguf",
     "quant": "Q4_K_M",
     "template": "qwen3.5"
   },

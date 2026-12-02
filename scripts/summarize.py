@@ -13,7 +13,18 @@ def number(value, scale=1):
 
 
 def triplet(cases, key):
-    return " / ".join(number(cases.get(words, {}).get(key)) for words in WORDS)
+    values = []
+    for words in WORDS:
+        case = cases.get(words, {})
+        values.append(DASH if case.get("truncated") or case.get("status") == "error" else number(case.get(key)))
+    return " / ".join(values)
+
+
+def offload_label(part):
+    count = part.get("offloaded_layers")
+    if count is not None:
+        return str(count)
+    return "Metal model buffer" if part.get("offload_evidence") == "metal_model_buffer" else DASH
 
 
 def row(values):
@@ -45,11 +56,13 @@ def summarize(directory):
             cases = translation.get("cases", {})
             rates = {(test["n_prompt"], test["n_gen"]): test["avg_ts"] for test in bench.get("tests", [])}
             rss = " / ".join(number(part.get("peak_rss_bytes"), 1024**2) for part in (bench, translation))
-            offloads = (bench.get("offloaded_layers"), translation.get("offloaded_layers"))
-            layers = " / ".join(DASH if count is None else str(count) for count in offloads)
+            layers = " / ".join(offload_label(part) for part in (bench, translation))
             status = mode.get("status", DASH)
+            failed_cases = [f"{words} words: {case.get('error', 'context or generation limit')}"
+                            for words, case in cases.items() if case.get("status") == "error" or case.get("truncated")]
             details = (value for value in (run_error, result.get("reason"), mode.get("error"), mode.get("reason"),
-                                           bench.get("error"), translation.get("error"), translation.get("reason")) if value)
+                                           bench.get("error"), translation.get("error"), translation.get("reason"),
+                                           *failed_cases) if value)
             row((result["runner"], model, run_status, name, status, result["metal_probe"], layers,
                  number(translation.get("load_ms")),
                  triplet(cases, "ttft_ms"), triplet(cases, "generation_tok_s"), triplet(cases, "end_to_end_ms"), rss,
