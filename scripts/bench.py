@@ -10,6 +10,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -119,18 +120,32 @@ def download(weight, workdir):
     return model.name
 
 
-def read_log(path):
-    return path.read_text(encoding="utf-8", errors="replace")
+def error_message(exc):
+    message = str(exc) or type(exc).__name__
+    if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+        message += f": {exc.stderr.strip()[-1000:]}"
+    return message
 
 
-def log_metrics(path):
-    output = read_log(path)
+def finish_measurement(result, path):
+    try:
+        output = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        if result["status"] == "ok":
+            result.update(status="error", error=f"Could not read measurement log: {exc}")
+        return result
     offload = re.findall(r"offloaded\s+(\d+)\s*/\s*(\d+) layers to GPU", output)
     peak = re.search(r"^\s*(\d+)\s+maximum resident set size\b", output, re.MULTILINE)
-    return {
-        "offloaded_layers": int(offload[-1][0]) if offload else None,
-        "peak_rss_bytes": int(peak[1]) if peak and int(peak[1]) > 0 else None,
-    }
+    result.update(offloaded_layers=int(offload[-1][0]) if offload else None,
+                  peak_rss_bytes=int(peak[1]) if peak and int(peak[1]) > 0 else None)
+    if result["status"] == "error" and output:
+        print(output[-3000:], file=sys.stderr, flush=True)
+    return result
+
+
+def finite_float(value):
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def microbench(model, ngl, workdir):
@@ -139,7 +154,7 @@ def microbench(model, ngl, workdir):
            "-p", "32", "-n", "32", "-r", "3", "-o", "json", "-v"]
     if ngl == 0:
         cmd += ["--device", "none"]
-    result = {}
+    result = {"tests": []}
     try:
         with stderr.open("w") as log, subprocess.Popen(
             cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
@@ -150,23 +165,26 @@ def microbench(model, ngl, workdir):
                 kill_group(proc, signal.SIGKILL)
                 raise
         result["exit_code"] = proc.returncode
+        if stdout.strip():
+            for row in json.loads(stdout, parse_float=finite_float, parse_constant=lambda _: None):
+                if (row["n_prompt"], row["n_gen"]) not in ((32, 0), (0, 32)):
+                    raise BenchmarkError("Expected llama-bench pp32 and tg32 rows")
+                rate = row["avg_ts"]
+                if rate is None or not math.isfinite(rate) or rate <= 0:
+                    raise BenchmarkError("Missing positive llama-bench throughput")
+                # Keep measurements and build/backend attribution, omitting local paths.
+                test = {key: row[key] for key in ("n_prompt", "n_gen", "avg_ts")}
+                test.update({key: row[key] for key in ("stddev_ts", "samples_ts", "build_commit",
+                                                       "build_number", "backends", "gpu_info") if key in row})
+                result["tests"].append(test)
         if proc.returncode:
             raise BenchmarkError(f"llama-bench exited {proc.returncode}")
-        rows = json.loads(stdout)
-        if {(row["n_prompt"], row["n_gen"]) for row in rows} != {(32, 0), (0, 32)}:
+        if {(row["n_prompt"], row["n_gen"]) for row in result["tests"]} != {(32, 0), (0, 32)}:
             raise BenchmarkError("Expected llama-bench pp32 and tg32 rows")
-        if any(not math.isfinite(row["avg_ts"]) or row["avg_ts"] <= 0 for row in rows):
-            raise BenchmarkError("Missing positive llama-bench throughput")
-        result["tests"] = [  # Keep measurements and build/backend attribution, omitting local paths.
-            {key: row[key] for key in ("n_prompt", "n_gen", "avg_ts", "stddev_ts", "samples_ts",
-                                       "build_commit", "build_number", "backends", "gpu_info") if key in row}
-            for row in rows
-        ]
         result["status"] = "ok"
-    except (BenchmarkError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
-        result.update(status="error", error=str(exc))
-        print(read_log(stderr)[-3000:], flush=True)
-    return result | log_metrics(stderr)
+    except Exception as exc:
+        result.update(status="error", error=error_message(exc))
+    return finish_measurement(result, stderr)
 
 
 def request_json(base, route, value):
@@ -198,7 +216,7 @@ def translation(base, text, profile):
             payload = line[6:].strip()
             if payload == b"[DONE]":
                 break
-            event = json.loads(payload)
+            event = json.loads(payload, parse_float=finite_float, parse_constant=lambda _: None)
             if event.get("content") and first_token_ms is None:
                 first_token_ms = (received - started) * 1000
             if event.get("stop") is True:
@@ -208,7 +226,7 @@ def translation(base, text, profile):
         raise BenchmarkError("Completion stream did not contain a nonempty token and a terminal event")
     timings = terminal["timings"]
     rate = timings["predicted_per_second"]
-    if not math.isfinite(rate) or rate <= 0:
+    if rate is None or not math.isfinite(rate) or rate <= 0:
         raise BenchmarkError("Completion stream omitted a positive generation rate")
     generated = timings["predicted_n"]
     truncated = (terminal.get("truncated", False) or terminal.get("stopped_limit", False)
@@ -260,18 +278,18 @@ def stop_server(proc, pidfile):
 def translate_sentences(model, ngl, workdir, profile):
     stderr = workdir / f"server-{ngl}.log"
     pidfile = workdir / f"server-{ngl}.pid"
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    base = f"http://127.0.0.1:{port}"
-    cmd = ["/usr/bin/time", "-l", "/bin/sh", "-c", 'printf "%s\\n" "$$" > "$1"; shift; exec "$@"',
-           "llama-server-timed", str(pidfile), "llama-server", "--host", "127.0.0.1", "--port", str(port),
-           "-m", model, "-ngl", str(ngl), "-t", str(THREADS), "--parallel", "1",
-           "--ctx-size", str(profile["context"]), "--jinja", "--fit", "off", "--no-warmup", "--no-context-shift"]
-    if ngl == 0:
-        cmd += ["--device", "none", "--no-kv-offload"]
     result = {"cases": {}}
     try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        base = f"http://127.0.0.1:{port}"
+        cmd = ["/usr/bin/time", "-l", "/bin/sh", "-c", 'printf "%s\\n" "$$" > "$1"; shift; exec "$@"',
+               "llama-server-timed", str(pidfile), "llama-server", "--host", "127.0.0.1", "--port", str(port),
+               "-m", model, "-ngl", str(ngl), "-t", str(THREADS), "--parallel", "1",
+               "--ctx-size", str(profile["context"]), "--jinja", "--fit", "off", "--no-warmup", "--no-context-shift"]
+        if ngl == 0:
+            cmd += ["--device", "none", "--no-kv-offload"]
         with stderr.open("w") as log:
             started = time.perf_counter()
             proc = subprocess.Popen(cmd, cwd=workdir, stdout=log, stderr=log, start_new_session=True)
@@ -285,10 +303,9 @@ def translate_sentences(model, ngl, workdir, profile):
             finally:
                 stop_server(proc, pidfile)
         result["status"] = "ok"
-    except (BenchmarkError, OSError, ValueError, KeyError) as exc:
-        result.update(status="error", error=str(exc))
-        print(read_log(stderr)[-3000:], flush=True)
-    result |= log_metrics(stderr)
+    except Exception as exc:
+        result.update(status="error", error=error_message(exc))
+    finish_measurement(result, stderr)
     if result["status"] == "ok" and result["peak_rss_bytes"] is None:
         result.update(status="error", error="Missing maximum resident set size from /usr/bin/time -l")
     return result
@@ -298,23 +315,58 @@ def sysctl(key):
     return subprocess.check_output(["/usr/sbin/sysctl", "-n", key], text=True).strip()
 
 
-def run(args, spec):
-    profile = load_json(ROOT / "templates" / (spec["template"] + ".json"))
+def probe_metal(requested):
+    if requested in ("unavailable", "probe_failed"):
+        return requested, "Metal probe status supplied by caller"
+    try:
+        swift = subprocess.run(["swift", "scripts/probe-metal.swift"], cwd=ROOT, check=True,
+                               capture_output=True, text=True, timeout=60)
+        markers = re.findall(r"^metal=(available|unavailable)$", swift.stdout, re.MULTILINE)
+        if len(markers) != 1:
+            raise BenchmarkError("Swift Metal probe returned no unique status")
+        if markers[0] == "unavailable":
+            return "unavailable", "Metal device or command execution unavailable"
+        devices = subprocess.run(["llama-server", "--list-devices"], check=True, capture_output=True,
+                                 text=True, timeout=30)
+        if not re.search(r"^[ \t]*(?:Metal|MTL)\d*[ \t]*:", devices.stdout + "\n" + devices.stderr,
+                         re.IGNORECASE | re.MULTILINE):
+            return "unavailable", "llama-server did not list a Metal device"
+    except (BenchmarkError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return "probe_failed", error_message(exc)
+    return "available", None
+
+
+def run(args):
     output = ROOT / "results" / args.runner / f"{args.model}.json"
     result = {"schema_version": 1, "runner": args.runner, "model": args.model,
-              "benchmark_commit": os.getenv("GITHUB_SHA"), "metal_probe": args.metal,
-              "model_profile": profile, "threads": THREADS, "modes": {}}
-    phase = "setup"
+              "benchmark_commit": os.getenv("GITHUB_SHA"), "metal": "unknown", "metal_probe": "not_run",
+              "threads": THREADS, "modes": {}}
+    phase = "load_manifest"
     try:
-        result["hardware"] = {"arch": platform.machine(), "macos": platform.mac_ver()[0],
-                              "cpu": sysctl("machdep.cpu.brand_string"), "logical_cpus": os.cpu_count(),
-                              "memory_bytes": int(sysctl("hw.memsize")), "image_version": os.getenv("ImageVersion")}
-        if result["hardware"]["arch"] != "arm64":
+        spec = load_json(ROOT / "models.yaml")[args.model]
+        phase = "load_template"
+        profile = result["model_profile"] = load_json(ROOT / "templates" / (spec["template"] + ".json"))
+        phase = "inspect_hardware"
+        hardware = result["hardware"] = {"arch": platform.machine(), "macos": platform.mac_ver()[0],
+                                         "logical_cpus": os.cpu_count(), "image_version": os.getenv("ImageVersion")}
+        if hardware["arch"] != "arm64":
             raise BenchmarkError("This benchmark requires macOS arm64")
+        hardware["cpu"] = sysctl("machdep.cpu.brand_string")
+        hardware["memory_bytes"] = int(sysctl("hw.memsize"))
+        print(f"Hardware: {json.dumps(hardware)}", flush=True)
+        if args.install_llama_cpp:
+            phase = "install_llama_cpp"
+            subprocess.run(["brew", "install", "llama.cpp"], check=True)
+        phase = "check_llama_cpp"
         if not all(shutil.which(tool) for tool in ("curl", "llama-bench", "llama-server")):
             raise BenchmarkError("The runner requires curl, llama-bench, and llama-server")
         version = subprocess.run(["llama-server", "--version"], capture_output=True, text=True, check=True)
         result["llama_cpp_version"] = (version.stdout + version.stderr).strip()
+        phase = "probe_metal"
+        probe, reason = probe_metal(args.metal)
+        result.update(metal_probe=probe, metal_probe_reason=reason,
+                      metal="available" if probe == "available" else "unavailable")
+        print(f"Metal probe: {probe}" + (f" ({reason})" if reason else ""), flush=True)
         phase = "resolve_weight"
         result["weight"] = resolve_weight(spec)
         phase = "download_weight"
@@ -322,49 +374,75 @@ def run(args, spec):
             workdir = Path(directory)
             model = download(result["weight"], workdir)
             result["weight"]["verified"] = True
-            phase = "benchmark"
-            for name, ngl in (("cpu", 0), ("metal", 99)):
-                mode = {"requested_gpu_layers": ngl, "microbench": microbench(model, ngl, workdir)}
-                result["modes"][name] = mode
-                if name == "metal" and args.metal != "available":
-                    mode["status"] = "unavailable" if args.metal == "unavailable" else "error"
-                    mode["translation"] = {"status": "skipped", "reason": f"Metal probe {args.metal}"}
-                    continue
+            modes = [("cpu", 0)]
+            if result["metal"] == "available":
+                modes.append(("metal", 99))
+            for name, ngl in modes:
+                mode = result["modes"][name] = {"requested_gpu_layers": ngl, "status": "error"}
+                phase = f"{name}.microbench"
+                mode["microbench"] = microbench(model, ngl, workdir)
+                phase = f"{name}.translation"
                 mode["translation"] = translate_sentences(model, ngl, workdir, profile)
                 bench, translated = mode["microbench"], mode["translation"]
-                offloads = [part["offloaded_layers"] or 0 for part in (bench, translated)]
-                valid_backend = all(offloads) if ngl else not any(offloads)
-                if not valid_backend:
-                    mode["error"] = "Requested backend not confirmed by layer offload logs"
-                mode["status"] = "ok" if valid_backend and bench["status"] == translated["status"] == "ok" else "error"
-        result["status"] = "ok" if all(mode["status"] != "error" for mode in result["modes"].values()) else "error"
+                phase = f"{name}.validate_backend"
+                if bench["status"] == translated["status"] == "ok":
+                    offloads = [part["offloaded_layers"] or 0 for part in (bench, translated)]
+                    valid_backend = all(offloads) if ngl else not any(offloads)
+                    if valid_backend:
+                        mode["status"] = "ok"
+                    else:
+                        mode["error"] = "Requested backend not confirmed by layer offload logs"
+            phase = "cleanup_weight"
+        result["status"] = "error" if any(mode["status"] == "error" for mode in result["modes"].values()) else "ok"
     except OptionalWeightUnavailable as exc:
         result.update(status="skipped", phase=phase, reason=str(exc))
-    except (BenchmarkError, OSError, KeyError, ValueError, subprocess.CalledProcessError) as exc:
-        result.update(status="error", phase=phase, error=str(exc))
+    except (Exception, KeyboardInterrupt) as exc:
+        result.update(status="error", phase=phase, error=error_message(exc))
     finally:
+        if result["metal"] == "unavailable":
+            result["modes"]["metal"] = {"status": "unavailable", "reason": result["metal_probe_reason"]}
+        if result["metal_probe"] == "probe_failed" and result.get("status") != "error":
+            result.update(status="error", phase="probe_metal", error=result["metal_probe_reason"])
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        payload = json.dumps(result, indent=2, allow_nan=False) + "\n"
+        with tempfile.NamedTemporaryFile("w", dir=output.parent, encoding="utf-8", delete=False) as file:
+            pending = Path(file.name)
+            try:
+                file.write(payload)
+                file.close()
+                pending.replace(output)
+            finally:
+                pending.unlink(missing_ok=True)
         print(f"{result.get('status', 'interrupted')}: {output.relative_to(ROOT)}", flush=True)
+        if "error" in result:
+            print(f"error [{result['phase']}]: {result['error']}", file=sys.stderr, flush=True)
+        for name, mode in result["modes"].items():
+            for step in ("microbench", "translation"):
+                if error := mode.get(step, {}).get("error"):
+                    print(f"error [{name}.{step}]: {error}", file=sys.stderr, flush=True)
+            if error := mode.get("error"):
+                print(f"error [{name}.validate_backend]: {error}", file=sys.stderr, flush=True)
     return int(result["status"] == "error")
 
 
 def main():
-    # The manifest uses the JSON subset of YAML to keep CI dependency-free.
-    models = load_json(ROOT / "models.yaml")
     parser = argparse.ArgumentParser(description="Run a single macOS GGUF translation benchmark")
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("matrix")
     plan.add_argument("--models", required=True)
     plan.add_argument("--macos-26", action="store_true")
     benchmark = commands.add_parser("run")
-    benchmark.add_argument("--model", choices=models, required=True)
+    benchmark.add_argument("--model", required=True)
     benchmark.add_argument("--runner", choices=("macos-15", "macos-26", "local"), required=True)
-    benchmark.add_argument("--metal", choices=("available", "unavailable", "probe_failed"), required=True)
+    benchmark.add_argument("--metal", choices=("auto", "available", "unavailable", "probe_failed"), default="auto")
+    benchmark.add_argument("--install-llama-cpp", action="store_true")
     args = parser.parse_args()
     if args.command == "matrix":
-        return matrix(args, models)
-    return run(args, models[args.model])
+        # The manifest uses the JSON subset of YAML to keep CI dependency-free.
+        return matrix(args, load_json(ROOT / "models.yaml"))
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", args.model):
+        benchmark.error("--model must be an ID from models.yaml")
+    return run(args)
 
 
 if __name__ == "__main__":

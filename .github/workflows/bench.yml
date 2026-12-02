@@ -49,38 +49,15 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - name: Inspect hardware and Metal
-        id: hardware
-        shell: bash
-        run: |
-          system_profiler SPHardwareDataType | sed -E '/Serial Number|Hardware UUID|Provisioning UDID/d'
-          if metal=$(swift - <<'SWIFT'
-          import Metal
-          print(MTLCreateSystemDefaultDevice() == nil ? "unavailable" : "available")
-          SWIFT
-          ); then
-            case "$metal" in
-              available|unavailable) ;;
-              *) metal=probe_failed ;;
-            esac
-          else
-            metal=probe_failed
-          fi
-          printf 'Metal device probe: %s\n' "$metal"
-          printf 'metal=%s\n' "$metal" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         id: source
         with:
           persist-credentials: false
-      - name: Install llama.cpp
-        run: brew install llama.cpp
       - name: Benchmark one GGUF
-        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         env:
           BENCH_MODEL: ${{ matrix.model }}
           BENCH_RUNNER: ${{ matrix.runner }}
-          BENCH_METAL: ${{ steps.hardware.outputs.metal || 'probe_failed' }}
-        run: python3 scripts/bench.py run --model "$BENCH_MODEL" --runner "$BENCH_RUNNER" --metal "$BENCH_METAL"
+        run: python3 scripts/bench.py run --model "$BENCH_MODEL" --runner "$BENCH_RUNNER" --install-llama-cpp
       - name: Upload JSON result
         if: ${{ always() && steps.source.outcome == 'success' }}
         uses: actions/upload-artifact@v4

@@ -4,7 +4,7 @@ Measure the time and memory needed to translate short sentences into English wit
 
 ## Run on GitHub
 
-Open **Actions → macOS translation benchmark → Run workflow**. Enter `all` or a comma-separated list of IDs from [models.yaml](models.yaml). Enable `include_macos_26` to request the additional runner. The workflow starts one job per selected model and runner. Each job probes Metal and installs llama.cpp with Homebrew.
+Open **Actions → macOS translation benchmark → Run workflow**. Enter `all` or a comma-separated list of IDs from [models.yaml](models.yaml). Enable `include_macos_26` to request the additional runner. The workflow starts one job per selected model and runner. Each job installs llama.cpp with Homebrew and probes Metal before loading a model.
 
 ```sh
 gh workflow run bench.yml --ref main \
@@ -17,12 +17,12 @@ gh run download RUN_ID --pattern 'bench-*' --dir results/downloaded
 python3 scripts/summarize.py results/downloaded
 ```
 
-Each job uploads `results/<runner>/<model>.json` as a `bench-<runner>-<model>` artifact. The JSON carries independent CPU and Metal status, per-sentence timings, failures, and relevant runtime metadata. A failed job can still produce a partial result. An inaccessible optional official Gemma 4 GGUF is reported as `skipped`.
+Each job uploads `results/<runner>/<model>.json` as a `bench-<runner>-<model>` artifact. The JSON carries independent CPU and Metal status, per-sentence timings, failures, and relevant runtime metadata. If a benchmark step fails, the script writes the data collected so far and exits nonzero. The summary includes the failed step or mode. An inaccessible optional official Gemma 4 GGUF is reported as `skipped`.
 
 ## Method
 
 - The manifest selects one single-file GGUF per job. The downloader resolves an immutable Hugging Face revision and the file's LFS SHA256 before fetching it. Pre-pinned entries must also match their checked-in digests. The runner verifies the exact byte count and hashes the downloaded file before loading it. A download must fit within the smaller of current free space and the 14 GB budget, leaving 1 GB free. The job uses temporary storage and removes the weight when it finishes.
-- `llama-bench` runs once with `-ngl 0` and once with `-ngl 99`. Each command runs three timed repetitions of prompt processing and generation at 32 tokens. CPU is selected explicitly for the first command. The JSON records whether the requested layer offload occurred. When the Swift probe finds no Metal device, the `-ngl 99` microbench is still attempted and the Metal translation timings are skipped. Treat any rates in that row as measurements of the attempted configuration. The layer count and mode status identify confirmed offload.
+- `llama-bench` runs on CPU with `-ngl 0`. It runs again with `-ngl 99` when a Swift probe completes a Metal command and `llama-server --list-devices` lists a Metal device. Each command runs three timed repetitions of prompt processing and generation at 32 tokens. The layer count and mode status identify confirmed offload. When Metal is unavailable, both tools run on CPU only and the result records `"metal": "unavailable"`. If the probe itself fails, the CPU results are still collected, `metal_probe` records `probe_failed`, and the job exits nonzero.
 - A fresh `llama-server` process serves three original Spanish sentences with exactly 10, 30, and 60 space-separated words. They are three independent requests to a single resident server for each usable backend. The client disables prompt cache reuse and sets a fixed seed for sampling. [Template profiles](templates/) link to the publishers and specify decoding, context, and any benchmark choices. Seed-X uses the model card's greedy option because this runner uses llama.cpp.
 - **Load time** spans process launch to the first HTTP health response with `status: ok`, with runtime warmup disabled. The operating system's file cache can already be warm after checksum verification or earlier phases. **TTFT** spans the client request path to the first nonempty streaming text event. **End-to-end time** ends at the terminal event. Both include prompt rendering and loopback overhead and use the already loaded model. Generation rate is reported by llama.cpp. A request that reaches the generation or context limit is flagged.
 - **Peak RSS** is the macOS maximum resident set size from `/usr/bin/time -l`, reported in bytes for each microbench process and each translation server's lifetime. RSS covers process-resident memory and has limited visibility into GPU driver or wider system allocations. The sample measures latency and resource usage for one language direction and three sentences. Translation quality requires a separate evaluation.
@@ -33,9 +33,7 @@ Use Python 3.11 or later and a Homebrew llama.cpp build with `llama-bench` and `
 
 ```sh
 brew install llama.cpp
-system_profiler SPHardwareDataType
-metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "unavailable" : "available")')
-python3 scripts/bench.py run --runner local --model hy-mt3-1.8b-q8_0 --metal "$metal"
+python3 scripts/bench.py run --runner local --model hy-mt3-1.8b-q8_0
 python3 scripts/summarize.py results/local
 ```
 
